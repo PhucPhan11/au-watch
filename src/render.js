@@ -66,6 +66,7 @@ const HISTORY_SECTION = `<section class="history" id="history">
       </h3>
       <div class="chart" id="chart-ag-gap"></div>
       <div class="empty" id="ag-gap-empty" hidden></div>
+      <p class="note">Giá Phú Quý không có dữ liệu quá khứ: những lúc ứng dụng không chạy, biểu đồ nối thẳng hai giá đã ghi, không phải giá thực tế trong khoảng đó.</p>
     </div>
     <div class="empty" id="ag-empty" hidden></div>
   </div>

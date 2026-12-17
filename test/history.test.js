@@ -346,3 +346,37 @@ test('silver: world line alone (backfill) is enough to draw; no gap without Phú
   assert.ok(q.gap_silver_abs.every((v) => v == null));
   h.close();
 });
+
+test('unchanged price after downtime starts a new row and reports the series as resumed', () => {
+  const h = openHistory(file);
+  h.record(allSlots(T0));
+  assert.deepEqual(h.record(allSlots(T0 + 30 * MIN)), { inserted: 0, touched: 4 }); // short pause
+  const r = h.record(allSlots(T0 + 5 * HOUR));
+  assert.deepEqual([r.inserted, r.touched, r.resumed.length], [4, 0, 4]);
+  assert.deepEqual(h.gaps({ since: 0 }).world_xau, [{ from: T0 + 30 * MIN, to: T0 + 5 * HOUR, prev: { buy: 3941, sell: 3941 } }]);
+  assert.deepEqual(h.gaps({ since: T0 + HOUR }), {});
+  h.close();
+});
+
+test('gaps between seed and live rows are found; fillGap stays inside and keeps live rows', () => {
+  const h = openHistory(file);
+  const info = { source: 's', product: 'p', unit: 'oz', currency: 'USD' };
+  const seedFile = join(dir, 'gap-seed.json.gz');
+  writeFileSync(seedFile, gzipSync(JSON.stringify({
+    generated_at: 'x', series: { world_xau: { ...info, rows: [[T0 - 5 * HOUR, T0 - 3 * HOUR, 3900, 3900]] } },
+  })));
+  h.importSeed(seedFile);
+  h.record(allSlots(T0));
+  const [gap] = h.gaps({ since: 0 }).world_xau;
+  assert.deepEqual([gap.from, gap.to, gap.prev.sell], [T0 - 3 * HOUR, T0, 3900]);
+  assert.equal(h.fillGap('world_xau', info, gap, [[T0 - 4 * HOUR, T0 - HOUR, 3910, 3910], [T0 - HOUR, T0 + HOUR, 3920, 3920]]), 2);
+  assert.deepEqual(h.gaps({ since: 0 }), {});
+  h.close();
+  const world = rows().filter((r) => r.series === 'world_xau');
+  assert.deepEqual(world.map((r) => [r.ts, r.seen_until, r.sell]), [
+    [T0 - 5 * HOUR, T0 - 3 * HOUR, 3900],
+    [T0 - 3 * HOUR + 1, T0 - HOUR, 3910],
+    [T0 - HOUR, T0 - 1, 3920],
+    [T0, T0, 3941],
+  ]);
+});

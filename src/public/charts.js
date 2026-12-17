@@ -138,11 +138,13 @@
   }
 
   // --- Silver: Phú Quý buy/sell band + converted world silver; gap vs world ---
+  // Phú Quý has no history source, so its holes can't be backfilled: spanGaps joins the recorded
+  // points with a straight line (explained by the note under the charts).
   function agPriceChart(t) {
     const opts = baseOpts(chartHeight(), agRange);
     opts.series.push(
-      { label: 'Phú Quý mua vào', stroke: '#8a94a6', width: 1, dash: [4, 4], value: legendVnd },
-      { label: 'Phú Quý bán ra', stroke: '#4a5568', width: 2, value: legendVnd },
+      { label: 'Phú Quý mua vào', stroke: '#8a94a6', width: 1, dash: [4, 4], spanGaps: true, value: legendVnd },
+      { label: 'Phú Quý bán ra', stroke: '#4a5568', width: 2, spanGaps: true, value: legendVnd },
       { label: 'Bạc thế giới quy đổi', stroke: '#111', width: 2, value: legendVnd },
     );
     opts.bands = [{ series: [2, 1], fill: 'rgba(138, 148, 166, 0.18)' }];
@@ -153,7 +155,7 @@
   function agGapChart(t) {
     const opts = baseOpts(chartHeight(), agRange);
     const isPct = agGapMode === 'pct';
-    opts.series.push({ label: 'Bạc miếng Phú Quý', stroke: '#4a5568', width: 2, value: isPct ? legendPct : legendGapVnd });
+    opts.series.push({ label: 'Bạc miếng Phú Quý', stroke: '#4a5568', width: 2, spanGaps: true, value: isPct ? legendPct : legendGapVnd });
     opts.axes[1].values = isPct ? axisPct : (u, splits) => splits.map((v) => `${vnd.format(v)}`);
     opts.axes[1].size = 80;
     return new uPlot(opts, [t, isPct ? agData.gap_silver_pct : agData.gap_silver_abs], $('chart-ag-gap'));

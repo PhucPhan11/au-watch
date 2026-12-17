@@ -156,6 +156,15 @@ On the next start the app creates a new database and imports the committed backf
 
 Rerun `npm run backfill` to refresh the seed, then commit `seed/history.json.gz`.
 
+### Automatic gap filling (downtime)
+When the app was off, the computer slept or a source was down for more than 30 minutes (or 3 refresh intervals, if longer), the charts have a hole. The process holding the scheduler lock fills such holes by itself, in the background, after its first refresh and whenever a series comes back after a pause.
+
+- It uses the same sources as the backfill and only requests what the hole needs: PNJ's change log for the missing days, and Yahoo at 5m (hole began up to 6 days ago), 15m (up to 55 days) or 1h (up to 1 year). Older holes need `npm run backfill`.
+- The last recorded price stands until the first fetched change. The last fetched price stands until the app was back (for Yahoo, 3 days at most, to cover weekends).
+- If a PNJ day can't be fetched, the PNJ holes touching it stay open rather than hide a price change. Exchange rates are skipped unless the current rates came from Vietcombank, because they are needed for scaling (no extra Vietcombank request is made). Failed holes are retried on the next start or resume.
+- Filled rows are stored with `origin = 'seed'` and never touch live rows.
+- Phú Quý silver can't be filled. Its chart lines join the recorded prices straight across the hole, and a note on the page says so. Nothing is stored for that period.
+
 ### Health check
 `GET /health` always returns HTTP 200 while the process is running, even when a price source is down.
 - `status` is `ok` when the scheduler is running and every price row is fresh, otherwise `degraded`.
@@ -167,6 +176,7 @@ Rerun `npm run backfill` to refresh the seed, then commit `seed/history.json.gz`
 ### Logs
 One JSON object per line, written to stdout. Errors go to stderr.
 - `event: "fetch"`: one line per source request, with `source`, `ok`, `duration_ms` and, on failure, `error`.
+- `event: "history_fill"`: one line per downtime hole, with `series`, `from`, `to` and the number of `rows` added or, on failure, `error`.
 - `slot`: whether each price row is fresh or stale.
 - `history`: rows inserted and rows unchanged.
 - Also `start`, `shutdown` and `scheduler`.

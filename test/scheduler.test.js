@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCache } from '../src/cache.js';
-import { refreshOnce } from '../src/scheduler.js';
+import { refreshOnce, startScheduler } from '../src/scheduler.js';
 import { renderPage } from '../src/render.js';
 import * as pnj from '../src/fetchers/pnj.js';
 import * as goldapi from '../src/fetchers/goldapi.js';
@@ -134,4 +134,21 @@ test('silver: Phú Quý down → its slot is stale, but /health stays ok and gol
   const report = healthReport({ cache, history: { count: () => 0 }, status });
   assert.equal(report.status, 'ok');
   assert.equal(report.slots.vn_silver_pq.stale, true);
+});
+
+test('onRecorded: resumed on the first write and when history reports a pause, not otherwise', async () => {
+  const results = [{}, {}, { resumed: ['vn_sjc'] }];
+  const seen = [];
+  let timer;
+  await new Promise((resolve) => {
+    timer = startScheduler({
+      cache: { get: () => undefined, set() {}, all: () => ({}), save: async () => {} },
+      http: async () => { throw new Error('offline'); },
+      intervalMs: 5,
+      log() {},
+      history: { record: () => ({ inserted: 0, touched: 0, ...results[seen.length] }) },
+      onRecorded: ({ resumed }) => { seen.push(resumed); if (seen.length === 3) { clearInterval(timer); resolve(); } },
+    });
+  });
+  assert.deepEqual(seen.slice(0, 3), [true, false, true]);
 });

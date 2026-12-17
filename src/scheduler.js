@@ -99,7 +99,12 @@ export function logEvent(level, event, fields = {}) {
   (level === 'error' ? console.error : console.log)(line);
 }
 
-export function startScheduler({ cache, http, intervalMs, history = null, status = null, log = logEvent }) {
+/**
+ * `onRecorded({ slots, resumed })` runs after each history write; `resumed` is true on the first write
+ * of this process and whenever a series comes back after a pause (sleep, source outage).
+ */
+export function startScheduler({ cache, http, intervalMs, history = null, status = null, log = logEvent, onRecorded = null }) {
+  let first = true;
   const onFetch = (e) => {
     status?.recordFetch(e);
     log(e.ok ? 'info' : 'error', 'fetch', e);
@@ -113,9 +118,11 @@ export function startScheduler({ cache, http, intervalMs, history = null, status
     }
     if (history) {
       try {
-        const { inserted, touched } = history.record(slots);
+        const { inserted, touched, resumed } = history.record(slots);
         status?.recordHistoryWrite();
         log('info', 'history', { inserted, unchanged: touched });
+        onRecorded?.({ slots, resumed: first || resumed != null });
+        first = false;
       } catch (err) {
         log('error', 'history', { error: err.message });
       }

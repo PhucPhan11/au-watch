@@ -35,8 +35,11 @@ const SERIES = Object.keys(SERIES_FROM);
 
 export function openHistory(file, { graceMs = 10 * MIN } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  // Shortest pause between observations that counts as "app not running" (or source down).
+  const gapMs = Math.max(30 * MIN, 3 * graceMs);
   const db = new DatabaseSync(file);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS snapshots (
       id INTEGER PRIMARY KEY,
@@ -58,7 +61,7 @@ export function openHistory(file, { graceMs = 10 * MIN } = {}) {
     db.exec("ALTER TABLE snapshots ADD COLUMN origin TEXT NOT NULL DEFAULT 'live'");
   }
 
-  const latest = db.prepare('SELECT id, buy, sell, origin FROM snapshots WHERE series = ? ORDER BY ts DESC, id DESC LIMIT 1');
+  const latest = db.prepare('SELECT id, seen_until, buy, sell, origin FROM snapshots WHERE series = ? ORDER BY ts DESC, id DESC LIMIT 1');
   const insert = db.prepare(`INSERT INTO snapshots (series, source, product, ts, seen_until, buy, sell, unit, currency)
                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const touch = db.prepare('UPDATE snapshots SET seen_until = ? WHERE id = ? AND seen_until < ?');
@@ -67,6 +70,7 @@ export function openHistory(file, { graceMs = 10 * MIN } = {}) {
   const firstTs = db.prepare('SELECT MIN(ts) AS t FROM snapshots');
   const countRows = db.prepare('SELECT COUNT(*) AS n FROM snapshots');
   const liveSpans = db.prepare(`SELECT ts, seen_until FROM snapshots WHERE series = ? AND origin = 'live' ORDER BY ts`);
+  const spansSince = db.prepare('SELECT ts, seen_until, buy, sell FROM snapshots WHERE series = ? AND seen_until >= ? ORDER BY ts, id');
   const insertSeed = db.prepare(`INSERT INTO snapshots (series, source, product, ts, seen_until, buy, sell, unit, currency, origin)
                                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed')`);
   const getMeta = db.prepare('SELECT value FROM meta WHERE key = ?');
@@ -89,10 +93,14 @@ export function openHistory(file, { graceMs = 10 * MIN } = {}) {
     /** Total stored rows (for /health). */
     count() { return countRows.get().n; },
 
-    /** Save fresh slots. Stale/failed slots are skipped. Returns counts. */
+    /**
+     * Save fresh slots. Stale/failed slots are skipped. Returns counts, plus `resumed` (series that
+     * were not observed for longer than the gap threshold) when there are any.
+     */
     record(slots) {
       let inserted = 0;
       let touched = 0;
+      const resumed = [];
       db.exec('BEGIN');
       try {
         for (const [series, from] of Object.entries(SERIES_FROM)) {
@@ -101,8 +109,11 @@ export function openHistory(file, { graceMs = 10 * MIN } = {}) {
           if (!slot || slot.stale || !q || !slot.ok_at || q.buy == null || q.sell == null) continue;
           const ts = Date.parse(slot.ok_at);
           const last = latest.get(series);
+          const paused = last != null && ts - last.seen_until > gapMs;
+          if (paused) resumed.push(series);
+          // After a pause start a new row even if the price is the same: it may have moved meanwhile.
           // Never extend a seed row: it would be dropped when a newer seed is imported.
-          if (last && last.origin === 'live' && last.buy === q.buy && last.sell === q.sell) {
+          if (last && !paused && last.origin === 'live' && last.buy === q.buy && last.sell === q.sell) {
             touch.run(ts, last.id, ts);
             touched++;
           } else {
@@ -115,7 +126,41 @@ export function openHistory(file, { graceMs = 10 * MIN } = {}) {
         db.exec('ROLLBACK');
         throw err;
       }
-      return { inserted, touched };
+      return { inserted, touched, ...(resumed.length ? { resumed } : {}) };
+    },
+
+    /**
+     * Holes longer than the gap threshold, per series, that begin after `since` (ms):
+     * { series: [{ from, to, prev }] } with `prev` the { buy, sell } seen last before the hole.
+     */
+    gaps({ since }) {
+      const out = {};
+      for (const series of SERIES) {
+        let prev = null;
+        for (const row of spansSince.all(series, since)) {
+          if (prev && row.ts - prev.seen_until > gapMs) {
+            (out[series] ??= []).push({ from: prev.seen_until, to: row.ts, prev: { buy: prev.buy, sell: prev.sell } });
+          }
+          if (!prev || row.seen_until >= prev.seen_until) prev = row;
+        }
+      }
+      return out;
+    },
+
+    /** Insert fetched rows [ts, seen_until, buy, sell] strictly inside one gap, as seed rows. Returns the count. */
+    fillGap(series, info, { from, to }, rows) {
+      const inside = rows
+        .map(([ts, until, buy, sell]) => [Math.max(ts, from + 1), Math.min(until, to - 1), buy, sell])
+        .filter(([ts, until]) => ts <= until);
+      db.exec('BEGIN');
+      try {
+        const n = importRows(series, info, inside);
+        db.exec('COMMIT');
+        return n;
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
     },
 
     /** Downsampled history for a named range ending at `now` (ms). */

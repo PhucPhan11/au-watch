@@ -8,6 +8,8 @@ import { startScheduler, logEvent } from './scheduler.js';
 import { openHistory } from './history.js';
 import { acquireSchedulerLock } from './lock.js';
 import { createHandler, createStatus } from './app.js';
+import { fillGaps } from './backfill/fill.js';
+import { YAHOO_UA } from './backfill/sources.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const MIN_MINUTES = 5; // Vietcombank: at most one request every 5 minutes.
@@ -33,7 +35,19 @@ if (lock) {
     logEvent('error', 'history_seed', { error: err.message });
   }
   const http = makeHttp({ userAgent: process.env.USER_AGENT || 'au-watch/0.1' });
-  timer = startScheduler({ cache, http, history, status, intervalMs: minutes * 60_000 });
+  const yahooHttp = makeHttp({ userAgent: YAHOO_UA, timeoutMs: 20_000 });
+  // Fill holes left by downtime in the background, one run at a time; failures wait for the next resume.
+  let filling = Promise.resolve();
+  const onRecorded = ({ slots, resumed }) => {
+    if (!resumed) return;
+    const fx = slots.fx_rates;
+    // Reuse the rates just fetched: Vietcombank allows one request per 5 minutes.
+    const bankQuotes = fx && !fx.stale && fx.source_used === 'vcb' ? fx.quotes : null;
+    filling = filling
+      .then(() => fillGaps({ history, http, yahooHttp, bankQuotes }))
+      .catch((err) => logEvent('error', 'history_fill', { error: err.message }));
+  };
+  timer = startScheduler({ cache, http, history, status, intervalMs: minutes * 60_000, onRecorded });
 } else {
   status.scheduler = 'standby';
   logEvent('error', 'scheduler', { state: 'standby', reason: 'another process holds the scheduler lock' });
